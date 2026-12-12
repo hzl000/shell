@@ -21,15 +21,44 @@ jobs:
         run: sudo apt update && sudo apt install gh -y
 
       - name: Upload shell files to release
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           release_tag="v1.0.0"  # 你可以改成具体 tag
 
           # 创建 release 如果不存在
-          gh release create $release_tag --draft --notes "Auto sync shell files" || true
+          gh release create "$release_tag" --draft --notes "Auto sync shell files" || true
 
-          # 上传仓库里所有 shell 文件到 release
-          for f in $(find . -name '*.sh'); do
-            gh release upload $release_tag "$f" --clobber
+          release_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.tag_name == \"$release_tag\") | .id")
+          : "${release_id:?Release $release_tag was not found}"
+          assets=$(gh api --paginate --slurp \
+            "repos/$GITHUB_REPOSITORY/releases/$release_id/assets")
+
+          shopt -s nullglob
+          for file in shell/*.sh; do
+            name=${file##*/}
+            local_hash=$(sha256sum < "$file")
+            local_hash=${local_hash%% *}
+            asset=$(jq -c --arg name "$name" \
+              'flatten | map(select(.name == $name)) | first // {}' <<< "$assets")
+            remote_digest=$(jq -r '.digest // empty' <<< "$asset")
+
+            # 旧附件可能没有摘要，下载后计算哈希。
+            if [[ -z "$remote_digest" ]]; then
+              asset_id=$(jq -r '.id // empty' <<< "$asset")
+              if [[ -n "$asset_id" ]]; then
+                remote_hash=$(gh api -H 'Accept: application/octet-stream' \
+                  "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" | sha256sum)
+                remote_digest="sha256:${remote_hash%% *}"
+              fi
+            fi
+
+            if [[ "$remote_digest" == "sha256:$local_hash" ]]; then
+              echo "Skipping unchanged asset: $name"
+              continue
+            fi
+
+            gh release upload "$release_tag" "$file" --clobber
           done
