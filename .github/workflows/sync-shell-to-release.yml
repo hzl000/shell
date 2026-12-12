@@ -27,14 +27,12 @@ jobs:
         run: |
           release_tag="v1.0.0"  # 你可以改成具体 tag
 
-          # 创建 release 如果不存在
-          gh release create "$release_tag" --draft --notes "Auto sync shell files" || true
-
-          release_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
-            --jq ".[] | select(.tag_name == \"$release_tag\") | .id")
-          : "${release_id:?Release $release_tag was not found}"
+          # 下载入口依赖已发布的 Release，按 tag 获取该发布记录。
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$release_tag")
+          release_id=$(jq -er 'if .draft == false then .id else error("Release must be published") end' <<< "$release")
+          upload_url=$(jq -er '.upload_url | split("{")[0]' <<< "$release")
           assets=$(gh api --paginate --slurp \
-            "repos/$GITHUB_REPOSITORY/releases/$release_id/assets")
+            "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100")
 
           shopt -s nullglob
           for file in shell/*.sh; do
@@ -43,16 +41,14 @@ jobs:
             local_hash=${local_hash%% *}
             asset=$(jq -c --arg name "$name" \
               'flatten | map(select(.name == $name)) | first // {}' <<< "$assets")
+            asset_id=$(jq -r '.id // empty' <<< "$asset")
             remote_digest=$(jq -r '.digest // empty' <<< "$asset")
 
             # 旧附件可能没有摘要，下载后计算哈希。
-            if [[ -z "$remote_digest" ]]; then
-              asset_id=$(jq -r '.id // empty' <<< "$asset")
-              if [[ -n "$asset_id" ]]; then
-                remote_hash=$(gh api -H 'Accept: application/octet-stream' \
-                  "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" | sha256sum)
-                remote_digest="sha256:${remote_hash%% *}"
-              fi
+            if [[ -z "$remote_digest" && -n "$asset_id" ]]; then
+              remote_hash=$(gh api -H 'Accept: application/octet-stream' \
+                "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" | sha256sum)
+              remote_digest="sha256:${remote_hash%% *}"
             fi
 
             if [[ "$remote_digest" == "sha256:$local_hash" ]]; then
@@ -60,5 +56,12 @@ jobs:
               continue
             fi
 
-            gh release upload "$release_tag" "$file" --clobber
+            if [[ -n "$asset_id" ]]; then
+              gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id"
+            fi
+            upload_name=$(jq -rn --arg name "$name" '$name | @uri')
+            curl --fail-with-body --silent --show-error \
+              -H "Authorization: Bearer $GITHUB_TOKEN" \
+              -H 'Content-Type: application/octet-stream' \
+              --data-binary "@$file" "$upload_url?name=$upload_name" | jq -er '.name'
           done
