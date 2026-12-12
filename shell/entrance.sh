@@ -23,6 +23,7 @@ scripts=(
     "认证Google套件的Android ID:authGms.sh"
     "删除模拟器:deleteRedroid.sh"
     "项目迭代打包:bundle.sh"
+    "扫描模拟器木马:checkRedroidMalware.sh"
 )
 
 if [ -z "$1" ]; then
