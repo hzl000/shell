@@ -221,7 +221,49 @@ if [[ "$update_config_text" =~ ^[Yy]([Ee][Ss])?$ ]]; then
 fi
 # --------配置文件夹操作
 
+read -rsp "如需飞书通知，请输入 Webhook 地址（直接回车跳过）：" feishu_webhook || true
+if [[ -t 0 ]]; then
+    echo ""
+fi
+
 echo "执行打包脚本：$bundle_file"
-sh "$bundle_file"
+if [[ -z "$feishu_webhook" ]]; then
+    echo "Webhook 留空，跳过飞书通知。"
+    sh "$bundle_file"
+    exit 0
+fi
 
+bundle_output=$(mktemp)
+trap 'rm -f -- "$bundle_output"' EXIT
+set +e
+sh "$bundle_file" | tee "$bundle_output"
+bundle_status=${PIPESTATUS[0]}
+set -e
 
+if [[ "$bundle_status" -eq 0 ]]; then
+    message="$project_code 打包成功"
+    download_output=$(tail -n 2 "$bundle_output")
+    if [[ "$download_output" == '输出下载地址：'$'\n'* ]] &&
+        [[ "$download_output" =~ https://mega\.(nz|io)/[^[:space:]]+ ]]; then
+        message+=$'\n'"$download_output"
+    fi
+else
+    message="$project_code 打包失败 (退出码 $bundle_status)"
+fi
+
+message=${message//\\/\\\\}
+message=${message//\"/\\\"}
+message=${message//$'\n'/\\n}
+message=${message//$'\r'/\\r}
+message=${message//$'\t'/\\t}
+if feishu_response=$(curl --silent --max-time 10 \
+    --write-out $'\nHTTP %{http_code}' \
+    --header 'Content-Type: application/json' \
+    --data "{\"msg_type\":\"text\",\"content\":{\"text\":\"$message\"}}" \
+    --url "$feishu_webhook"); then
+    printf '飞书 Webhook 响应：\n%s\n' "$feishu_response"
+else
+    printf '飞书通知请求失败，curl 退出码 %s\n' "$?" >&2
+fi
+
+exit "$bundle_status"
