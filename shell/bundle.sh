@@ -246,7 +246,7 @@ if [[ -t 0 && -t 1 && $(uname -s) == Linux ]] && command -v script >/dev/null; t
     SHELL=/bin/sh BUNDLE_FILE="$bundle_file" script -q -e -f -c 'exec sh "$BUNDLE_FILE"' "$bundle_output"
     bundle_status=$?
 else
-    sh "$bundle_file" | tee "$bundle_output"
+    sh "$bundle_file" 2>&1 | tee "$bundle_output"
     bundle_status=${PIPESTATUS[0]}
 fi
 set -e
@@ -272,12 +272,20 @@ if [[ "$bundle_status" -eq 0 ]]; then
     if [[ "$download_output" == '输出下载地址：'$'\n'* ]] &&
         [[ "$download_output" =~ https://mega\.(nz|io)/[^[:space:]]+ ]]; then
         body_format=markdown
-        printf -v detail '%s\n【发包】 <at id=%s></at>' "$download_output" "$release_bot_id"
+        printf -v detail '%s\n【发包】 <at id=%s></at> ' "$download_output" "$release_bot_id"
     fi
 else
     title="$project_code 打包失败"
     template=red
-    detail="退出码 $bundle_status"
+    clean_output=$(sed -E $'s/\r//g; s/\033\\[[0-9;]*[[:alpha:]]//g' "$bundle_output")
+    error_summary=$(awk '/\* What went wrong:/ { capture=1; next } capture && /\* Try:/ { exit } capture { print }' <<< "$clean_output")
+    if [[ -z "${error_summary//[[:space:]]/}" ]]; then
+        error_summary=$(tail -n 20 <<< "$clean_output")
+    fi
+    error_summary=$(printf '%s' "$error_summary" | sed '/^[[:space:]]*$/d' | cut -c1-3000)
+    printf -v detail '退出码 %s
+错误摘要：
+%s' "$bundle_status" "$error_summary"
 fi
 
 if [[ -n "$feishu_mention_id" ]]; then
