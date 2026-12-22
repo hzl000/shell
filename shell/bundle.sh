@@ -221,10 +221,7 @@ if [[ "$update_config_text" =~ ^[Yy]([Ee][Ss])?$ ]]; then
 fi
 # --------配置文件夹操作
 
-read -rsp "如需飞书通知，请输入 Webhook 地址（直接回车跳过）：" feishu_webhook || true
-if [[ -t 0 ]]; then
-    echo ""
-fi
+read -rp "如需飞书通知，请输入 Webhook 地址（直接回车跳过）：" feishu_webhook || true
 
 echo "执行打包脚本：$bundle_file"
 if [[ -z "$feishu_webhook" ]]; then
@@ -240,26 +237,44 @@ sh "$bundle_file" | tee "$bundle_output"
 bundle_status=${PIPESTATUS[0]}
 set -e
 
+feishu_mention_id="ou_391b1cf817ebfdb706d4adf623b5dadb"
+mention_element=""
 if [[ "$bundle_status" -eq 0 ]]; then
-    message="$project_code 打包成功"
+    title="$project_code 打包成功"
+    template=green
+    detail="未生成 MEGA 下载链接"
     download_output=$(tail -n 2 "$bundle_output")
     if [[ "$download_output" == '输出下载地址：'$'\n'* ]] &&
         [[ "$download_output" =~ https://mega\.(nz|io)/[^[:space:]]+ ]]; then
-        message+=$'\n'"$download_output"
+        detail="$download_output"$'\n【发包】'
+        printf -v mention_element ',{"tag":"markdown","content":"<at id=%s></at>"}' "$feishu_mention_id"
     fi
 else
-    message="$project_code 打包失败 (退出码 $bundle_status)"
+    title="$project_code 打包失败"
+    template=red
+    detail="退出码 $bundle_status"
 fi
 
-message=${message//\\/\\\\}
-message=${message//\"/\\\"}
-message=${message//$'\n'/\\n}
-message=${message//$'\r'/\\r}
-message=${message//$'\t'/\\t}
+json_string() {
+    local value="$1" control escaped octal code
+    value=${value//\\/\\\\}
+    value=${value//\"/\\\"}
+    for ((code = 1; code < 32; code++)); do
+        printf -v escaped '\\u%04x' "$code"
+        printf -v octal '\\0%03o' "$code"
+        printf -v control '%b' "$octal"
+        value=${value//"$control"/"$escaped"}
+    done
+    printf '"%s"' "$value"
+}
+
+printf -v payload '{"msg_type":"interactive","card":{"header":{"template":"%s","title":{"tag":"plain_text","content":%s}},"elements":[{"tag":"div","text":{"tag":"plain_text","content":%s}}%s]}}' \
+    "$template" "$(json_string "$title")" "$(json_string "$detail")" "$mention_element"
+
 if feishu_response=$(curl --silent --max-time 10 \
     --write-out $'\nHTTP %{http_code}' \
     --header 'Content-Type: application/json' \
-    --data "{\"msg_type\":\"text\",\"content\":{\"text\":\"$message\"}}" \
+    --data "$payload" \
     --url "$feishu_webhook"); then
     printf '飞书 Webhook 响应：\n%s\n' "$feishu_response"
 else
