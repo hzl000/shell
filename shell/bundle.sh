@@ -251,6 +251,11 @@ else
 fi
 set -e
 
+if [[ "$bundle_status" -eq 130 ]]; then
+    echo "已取消打包，不发送飞书通知。"
+    exit 130
+fi
+
 release_bot_id="ou_391b1cf817ebfdb706d4adf623b5dadb"
 body_format=plain_text
 if [[ "$bundle_status" -eq 0 ]]; then
