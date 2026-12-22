@@ -241,8 +241,14 @@ echo "执行打包脚本：$bundle_file"
 bundle_output=$(mktemp)
 trap 'rm -f -- "$bundle_output"' EXIT
 set +e
-sh "$bundle_file" | tee "$bundle_output"
-bundle_status=${PIPESTATUS[0]}
+if [[ -t 0 && -t 1 && $(uname -s) == Linux ]] && command -v script >/dev/null; then
+    # Gradle 和 MEGA 需要终端才能显示动态进度。
+    SHELL=/bin/sh BUNDLE_FILE="$bundle_file" script -q -e -f -c 'exec sh "$BUNDLE_FILE"' "$bundle_output"
+    bundle_status=$?
+else
+    sh "$bundle_file" | tee "$bundle_output"
+    bundle_status=${PIPESTATUS[0]}
+fi
 set -e
 
 release_bot_id="ou_391b1cf817ebfdb706d4adf623b5dadb"
@@ -251,7 +257,13 @@ if [[ "$bundle_status" -eq 0 ]]; then
     title="$project_code 打包成功"
     template=green
     detail="未生成 MEGA 下载链接"
-    download_output=$(tail -n 2 "$bundle_output")
+    # 伪终端日志含有回车，script 还会写入自己的日志尾注。
+    download_output=$(awk '
+        { sub(/\r$/, "") }
+        previous == "输出下载地址：" { download = previous "\n" $0 }
+        { previous = $0 }
+        END { if (download != "") print download }
+    ' "$bundle_output")
     if [[ "$download_output" == '输出下载地址：'$'\n'* ]] &&
         [[ "$download_output" =~ https://mega\.(nz|io)/[^[:space:]]+ ]]; then
         body_format=markdown
