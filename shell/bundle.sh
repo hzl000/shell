@@ -222,14 +222,22 @@ fi
 # --------配置文件夹操作
 
 read -rp "如需飞书通知，请输入 Webhook 地址（直接回车跳过）：" feishu_webhook || true
-
-echo "执行打包脚本：$bundle_file"
 if [[ -z "$feishu_webhook" ]]; then
     echo "Webhook 留空，跳过飞书通知。"
+    echo "执行打包脚本：$bundle_file"
     sh "$bundle_file"
     exit 0
 fi
 
+while true; do
+    read -rp "请输入通知人的飞书 open_id（直接回车跳过）：" feishu_mention_id || true
+    if [[ -z "$feishu_mention_id" || "$feishu_mention_id" =~ ^ou_[a-zA-Z0-9_-]+$ ]]; then
+        break
+    fi
+    echo "请输入以 ou_ 开头的飞书 open_id。" >&2
+done
+
+echo "执行打包脚本：$bundle_file"
 bundle_output=$(mktemp)
 trap 'rm -f -- "$bundle_output"' EXIT
 set +e
@@ -237,8 +245,8 @@ sh "$bundle_file" | tee "$bundle_output"
 bundle_status=${PIPESTATUS[0]}
 set -e
 
-feishu_mention_id="ou_391b1cf817ebfdb706d4adf623b5dadb"
-mention_element=""
+release_bot_id="ou_391b1cf817ebfdb706d4adf623b5dadb"
+body_format=plain_text
 if [[ "$bundle_status" -eq 0 ]]; then
     title="$project_code 打包成功"
     template=green
@@ -246,13 +254,18 @@ if [[ "$bundle_status" -eq 0 ]]; then
     download_output=$(tail -n 2 "$bundle_output")
     if [[ "$download_output" == '输出下载地址：'$'\n'* ]] &&
         [[ "$download_output" =~ https://mega\.(nz|io)/[^[:space:]]+ ]]; then
-        detail="$download_output"$'\n【发包】'
-        printf -v mention_element ',{"tag":"markdown","content":"<at id=%s></at>"}' "$feishu_mention_id"
+        body_format=markdown
+        printf -v detail '%s\n【发包】 <at id=%s></at>' "$download_output" "$release_bot_id"
     fi
 else
     title="$project_code 打包失败"
     template=red
     detail="退出码 $bundle_status"
+fi
+
+if [[ -n "$feishu_mention_id" ]]; then
+    body_format=markdown
+    printf -v detail '%s\n<at id=%s></at>' "$detail" "$feishu_mention_id"
 fi
 
 json_string() {
@@ -268,8 +281,13 @@ json_string() {
     printf '"%s"' "$value"
 }
 
-printf -v payload '{"msg_type":"interactive","card":{"header":{"template":"%s","title":{"tag":"plain_text","content":%s}},"elements":[{"tag":"div","text":{"tag":"plain_text","content":%s}}%s]}}' \
-    "$template" "$(json_string "$title")" "$(json_string "$detail")" "$mention_element"
+if [[ "$body_format" == markdown ]]; then
+    printf -v element '{"tag":"markdown","content":%s}' "$(json_string "$detail")"
+else
+    printf -v element '{"tag":"div","text":{"tag":"plain_text","content":%s}}' "$(json_string "$detail")"
+fi
+printf -v payload '{"msg_type":"interactive","card":{"header":{"template":"%s","title":{"tag":"plain_text","content":%s}},"elements":[%s]}}' \
+    "$template" "$(json_string "$title")" "$element"
 
 if feishu_response=$(curl --silent --max-time 10 \
     --write-out $'\nHTTP %{http_code}' \
